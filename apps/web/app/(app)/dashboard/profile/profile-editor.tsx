@@ -70,7 +70,6 @@ function toInput(profile: Profile): ProfileInput {
     bio: profile.bio,
     avatarUrl: profile.avatarUrl,
     socials: { ...profile.socials },
-    isPublished: profile.isPublished,
   };
 }
 
@@ -263,7 +262,6 @@ export function ProfileEditor() {
   const togglePublished = async (checked: boolean) => {
     const ok = await setPublished(checked);
     if (!ok) return;
-    setDraft((current) => ({ ...current, isPublished: checked }));
     toast.success(checked ? "Profile published" : "Profile unpublished");
   };
 

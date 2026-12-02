@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_LINK_METADATA } from "@linkhub/shared";
 
-const { aggregateMock, createMock, updateMock, revalidateMock, fetchMock } =
+const { aggregateMock, createMock, findFirstMock, updateMock, revalidateMock, fetchMock } =
   vi.hoisted(() => ({
     aggregateMock: vi.fn(),
     createMock: vi.fn(),
+    findFirstMock: vi.fn(),
     updateMock: vi.fn(),
     revalidateMock: vi.fn(),
     fetchMock: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock("../../lib/db", () => {
       $transaction: vi.fn((callback: (client: typeof tx) => unknown) =>
         callback(tx),
       ),
-      link: { update: updateMock, updateMany: updateMock },
+      link: { findFirst: findFirstMock, update: updateMock, updateMany: updateMock },
       profile: { findUnique: vi.fn() },
     },
   };
@@ -43,7 +44,7 @@ vi.mock("../../lib/metadata-fetcher", async (importOriginal) => {
   };
 });
 
-import { createLink } from "./links.service";
+import { createLink, updateLink } from "./links.service";
 import { resetMetadataFetchStateForTests } from "../../lib/metadata-fetch";
 
 beforeEach(() => {
@@ -69,6 +70,58 @@ beforeEach(() => {
         else signal.addEventListener("abort", abort, { once: true });
       }),
   );
+});
+
+describe("updateLink destination", () => {
+  const link = {
+    id: "link-1",
+    type: "link",
+    url: "https://example.org/",
+    title: "My website",
+    categoryId: null,
+    icon: "auto",
+    isActive: true,
+    sortOrder: 0,
+    config: {},
+    metadata: {},
+    createdAt: new Date("2026-11-01T12:00:00.000Z"),
+  };
+
+  it("rejects an explicitly empty destination for an ordinary link", async () => {
+    findFirstMock.mockResolvedValue(link);
+    await expect(updateLink("user-1", link.id, { url: "" })).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      details: [{ path: "url", message: "Add a destination URL." }],
+    });
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves the destination when the patch omits it", async () => {
+    findFirstMock
+      .mockResolvedValueOnce(link)
+      .mockResolvedValueOnce({ ...link, title: "New title" });
+    updateMock.mockResolvedValue({ count: 1 });
+
+    await expect(updateLink("user-1", link.id, { title: "New title" })).resolves.toMatchObject({
+      title: "New title",
+      url: link.url,
+    });
+    expect(updateMock).toHaveBeenCalledWith(expect.objectContaining({
+      data: { title: "New title" },
+    }));
+  });
+
+  it.each([
+    { type: "header", config: { subtitle: "Section" } },
+    { type: "contact", config: { email: "hello@example.org" } },
+  ])("continues to accept empty URLs for $type blocks", async ({ type, config }) => {
+    findFirstMock.mockResolvedValue({ ...link, type, url: "", config });
+    updateMock.mockResolvedValue({ count: 1 });
+    await expect(updateLink("user-1", link.id, { url: "" })).resolves.toMatchObject({ type, url: "" });
+    expect(updateMock).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ url: "" }),
+    }));
+  });
 });
 
 describe("createLink", () => {

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import {
   BarChart3,
   ChevronDown,
@@ -23,6 +24,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { LIMITS } from "@linkhub/shared";
 import { useAppData } from "@/lib/store";
+import { usePendingAction } from "@/lib/use-pending-action";
 import { Avatar } from "./avatar";
 import { Logo } from "./logo";
 import { Button } from "./ui/button";
@@ -133,18 +135,25 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [signingOut, setSigningOut] = useState(false);
+  const { isPending: signingOut, run } = usePendingAction();
 
   useEffect(() => {
     setMobileNavOpen(false);
   }, [pathname]);
 
-  const signOut = async () => {
-    if (signingOut) return;
-    setSigningOut(true);
-    await logout();
-    router.push("/login");
-    router.refresh();
+  const signOut = async (): Promise<void> => {
+    await run("sign-out", async () => {
+      if (!(await logout())) {
+        toast.error("Could not sign out.", {
+          id: "sign-out-failed",
+          action: { label: "Retry sign-out", onClick: () => void signOut() },
+        });
+        return;
+      }
+      toast.dismiss("sign-out-failed");
+      router.replace("/login");
+      router.refresh();
+    });
   };
 
   const submitSearch = (event: React.FormEvent<HTMLFormElement>) => {
@@ -235,6 +244,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
+                disabled={signingOut}
                 onSelect={() => {
                   void signOut();
                 }}

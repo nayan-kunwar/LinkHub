@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { LIMITS } from "@linkhub/shared";
 import { toast } from "sonner";
+import { AnalyticsError } from "@/components/analytics-error";
 import { DashboardFrame } from "@/components/dashboard-frame";
 import { DashboardPreview } from "@/components/dashboard-preview";
 import { PageHeader } from "@/components/page-header";
@@ -40,12 +41,7 @@ export default function DashboardPage() {
   const [range, setRange] = useRange(30);
   const analytics = useAnalytics(range);
   const overview = analytics.data;
-  const analyticsLoading = analytics.loading;
-  const { seriesById } = useLinkSeries(state.links, range);
-  const counts = useMemo(
-    () => new Map(state.links.map((link) => [link.id, sumSeries(seriesById.get(link.id))])),
-    [state.links, seriesById],
-  );
+  const linkSeries = useLinkSeries(state.links, range);
   const categoriesById = useMemo(
     () => new Map(state.categories.map((category) => [category.id, category])),
     [state.categories],
@@ -72,15 +68,29 @@ export default function DashboardPage() {
         actions={<RangeSelect value={range} onChange={setRange} />}
       />
 
+      {analytics.error || linkSeries.error ? (
+        <AnalyticsError
+          message={analytics.error ? undefined : "Could not load clicks for some links."}
+          onRetry={() => {
+            if (analytics.error) analytics.retry();
+            if (linkSeries.error) linkSeries.retry();
+          }}
+        />
+      ) : analytics.loading ? (
+        <p role="status" className="mb-4 text-sm text-zinc-600">Loading analytics…</p>
+      ) : null}
+
       <div className="mb-4 grid grid-cols-2 gap-4 xl:grid-cols-4">
         <StatCard
           label="Total recorded clicks"
-          value={analyticsLoading ? "—" : formatNumber(overview?.total ?? 0)}
+          value={overview ? formatNumber(overview.total) : "—"}
           sub={
-            <span className="flex flex-wrap items-center gap-1.5">
-              <DeltaPill change={overview?.change ?? null} />
-              <span>last {range} days</span>
-            </span>
+            overview ? (
+              <span className="flex flex-wrap items-center gap-1.5">
+                <DeltaPill change={overview.change} />
+                <span>last {range} days</span>
+              </span>
+            ) : undefined
           }
           icon={BarChart3}
           tip={ACC_TIP}
@@ -99,62 +109,62 @@ export default function DashboardPage() {
         />
         <StatCard
           label="Avg clicks / day"
-          value={(overview?.averagePerDay ?? 0).toFixed(1)}
-          sub={<DeltaPill change={overview?.change ?? null} />}
+          value={overview ? overview.averagePerDay.toFixed(1) : "—"}
+          sub={overview ? <DeltaPill change={overview.change} /> : undefined}
           icon={Star}
         />
       </div>
 
-      <div className="mb-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <Card className="p-5 xl:col-span-2">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-bold text-zinc-900">Clicks over time</h2>
-            <span className="text-xs text-zinc-500">UTC</span>
-          </div>
-          <ClicksChart data={overview?.series ?? []} rangeDays={range} />
-        </Card>
+      {overview ? (
+        <div className="mb-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
+          <Card className="p-5 xl:col-span-2">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="font-bold text-zinc-900">Clicks over time</h2>
+              <span className="text-xs text-zinc-500">UTC</span>
+            </div>
+            <ClicksChart data={overview.series} rangeDays={range} />
+          </Card>
 
-        <Card className="p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-bold text-zinc-900">Top links</h2>
-            <Link href="/dashboard/analytics" className="text-sm font-semibold text-violet-800 hover:underline">
-              View all
-            </Link>
-          </div>
-          <ol className="space-y-3">
-            {topLinks.length === 0 ? (
-              <p className="py-8 text-center text-sm text-zinc-500">
-                {analyticsLoading ? "Loading click data…" : "No link clicks yet."}
-              </p>
-            ) : (
-              topLinks.map((item) => {
-                const link = state.links.find((candidate) => candidate.id === item.linkId);
-                const max = topLinks[0]?.count ?? 1;
-                return (
-                  <li key={item.linkId} className="flex items-center gap-3">
-                    {link ? <LinkIcon icon={link.icon} url={link.url} className="size-6" /> : null}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="truncate text-sm font-semibold text-zinc-900">{item.title}</p>
-                        <p className="shrink-0 text-xs text-zinc-600">{formatNumber(item.count)} clicks</p>
+          <Card className="p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="font-bold text-zinc-900">Top links</h2>
+              <Link href="/dashboard/analytics" className="text-sm font-semibold text-violet-800 hover:underline">
+                View all
+              </Link>
+            </div>
+            <ol className="space-y-3">
+              {topLinks.length === 0 ? (
+                <li className="py-8 text-center text-sm text-zinc-500">No link clicks yet.</li>
+              ) : (
+                topLinks.map((item) => {
+                  const link = state.links.find((candidate) => candidate.id === item.linkId);
+                  const max = topLinks[0]?.count ?? 1;
+                  return (
+                    <li key={item.linkId} className="flex items-center gap-3">
+                      {link ? <LinkIcon icon={link.icon} url={link.url} className="size-6" /> : null}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="truncate text-sm font-semibold text-zinc-900">{item.title}</p>
+                          <p className="shrink-0 text-xs text-zinc-600">{formatNumber(item.count)} clicks</p>
+                        </div>
+                        <div className="mt-1 h-2 overflow-hidden rounded-full bg-violet-100">
+                          <div
+                            className="h-full rounded-full bg-violet-600"
+                            style={{ width: `${max === 0 ? 0 : Math.round((item.count / max) * 100)}%` }}
+                          />
+                        </div>
                       </div>
-                      <div className="mt-1 h-2 overflow-hidden rounded-full bg-violet-100">
-                        <div
-                          className="h-full rounded-full bg-violet-600"
-                          style={{ width: `${max === 0 ? 0 : Math.round((item.count / max) * 100)}%` }}
-                        />
-                      </div>
-                    </div>
-                    <span className="w-9 shrink-0 text-right text-xs font-semibold text-zinc-700">
-                      {Math.round(item.share * 100)}%
-                    </span>
-                  </li>
-                );
-              })
-            )}
-          </ol>
-        </Card>
-      </div>
+                      <span className="w-9 shrink-0 text-right text-xs font-semibold text-zinc-700">
+                        {Math.round(item.share * 100)}%
+                      </span>
+                    </li>
+                  );
+                })
+              )}
+            </ol>
+          </Card>
+        </div>
+      ) : null}
 
       <Card className="p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -205,6 +215,7 @@ export default function DashboardPage() {
                 {state.links.map((link) => {
                   const category = link.categoryId ? categoriesById.get(link.categoryId) ?? null : null;
                   const hidden = category ? !category.isVisible : false;
+                  const count = sumSeries(linkSeries.seriesById.get(link.id));
                   return (
                     <tr key={link.id} className="border-b border-violet-50 last:border-0">
                       <td className="py-2.5 pr-2">
@@ -236,7 +247,9 @@ export default function DashboardPage() {
                       <td className="py-2.5 pr-3">
                         <CategoryPill category={category} />
                       </td>
-                      <td className="py-2.5 text-right font-semibold">{formatNumber(counts.get(link.id) ?? 0)}</td>
+                      <td className="py-2.5 text-right font-semibold">
+                        {count === null ? "—" : formatNumber(count)}
+                      </td>
                       <td className="py-2.5 text-right">
                         <div className="flex items-center justify-end gap-1">
                           <Button asChild variant="outline" size="icon-sm" aria-label={`Edit ${link.title}`}>

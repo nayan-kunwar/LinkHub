@@ -93,7 +93,6 @@ export const profileSchema = z.object({
   bio: z.string().trim().max(LIMITS.maxBio, `Keep the bio under ${LIMITS.maxBio} characters.`),
   avatarUrl: optionalHttpsUrl,
   socials: socialsSchema,
-  isPublished: z.boolean(),
 });
 
 export const linkUrlSchema = z

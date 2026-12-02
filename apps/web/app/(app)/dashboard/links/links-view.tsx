@@ -47,6 +47,7 @@ import {
 import { Input, Select } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { sumSeries, useLinkSeries, type RangeDays } from "@/lib/analytics";
+import { AnalyticsError } from "@/components/analytics-error";
 import { useAppData } from "@/lib/store";
 import { usePendingAction } from "@/lib/use-pending-action";
 import { useRange } from "@/lib/use-range";
@@ -105,7 +106,7 @@ function SortableLinkRow({
 }: {
   link: LinkRecord;
   category: Category | null;
-  count: number;
+  count: number | null;
   range: RangeDays;
   canDrag: boolean;
   onToggle: (link: LinkRecord) => void;
@@ -205,7 +206,7 @@ function SortableLinkRow({
         className="w-14 shrink-0 text-right sm:w-20"
         title={`Recorded clicks in the last ${range} days`}
       >
-        <p className="text-sm font-bold text-zinc-900">{formatNumber(count)}</p>
+        <p className="text-sm font-bold text-zinc-900">{count === null ? "—" : formatNumber(count)}</p>
         <p className="text-[11px] text-zinc-600">clicks</p>
       </div>
 
@@ -303,7 +304,8 @@ export function LinksView() {
     [state.categories],
   );
 
-  const { seriesById } = useLinkSeries(state.links, range);
+  const linkSeries = useLinkSeries(state.links, range);
+  const { seriesById } = linkSeries;
   const counts = useMemo(
     () =>
       new Map(
@@ -333,7 +335,7 @@ export function LinksView() {
 
     list = [...list];
     if (sort === "clicks") {
-      list.sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0));
+      list.sort((a, b) => (counts.get(b.id) ?? -1) - (counts.get(a.id) ?? -1));
     } else if (sort === "title") {
       list.sort((a, b) => a.title.localeCompare(b.title));
     } else if (sort === "newest") {
@@ -514,6 +516,10 @@ export function LinksView() {
         </Select>
       </Card>
 
+      {linkSeries.error ? (
+        <AnalyticsError message="Could not load clicks for some links." onRetry={linkSeries.retry} />
+      ) : null}
+
       <p className="mb-2 text-xs text-zinc-600" aria-live="polite">
         {dragMessage ||
           (canDrag
@@ -562,7 +568,7 @@ export function LinksView() {
                   key={link.id}
                   link={link}
                   category={link.categoryId ? categoriesById.get(link.categoryId) ?? null : null}
-                  count={counts.get(link.id) ?? 0}
+                  count={counts.get(link.id) ?? null}
                   range={range}
                   canDrag={canDrag}
                   onToggle={(link) => {

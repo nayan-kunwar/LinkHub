@@ -9,6 +9,7 @@ const PENDING_ALLOWED_PATHS = new Set([
   "/api/v1/auth/logout",
   "/api/v1/auth/csrf",
   "/api/v1/auth/login",
+  "/api/v1/auth/verify-email",
   "/api/v1/auth/resend-verification",
   "/api/v1/account/restore",
 ]);

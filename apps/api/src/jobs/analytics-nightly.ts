@@ -243,6 +243,27 @@ interface PruneCounts {
   users: number;
 }
 
+export async function purgeExpiredAccount(client: pg.Client, userId: string): Promise<boolean> {
+  await client.query("BEGIN");
+  try {
+    // The conditional DELETE locks the row and rechecks the deadline if a
+    // concurrent restore changed it after the nightly scan.
+    const deleted = await client.query(
+      `DELETE FROM users WHERE id = $1::uuid AND deletion_scheduled_for <= now()`,
+      [userId],
+    );
+    const purged = deleted.rowCount === 1;
+    if (purged) {
+      await client.query(`DELETE FROM sessions WHERE sess->>'userId' = $1`, [userId]);
+    }
+    await client.query("COMMIT");
+    return purged;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
 async function prune(client: pg.Client): Promise<PruneCounts> {
   const tokens = await client.query(
     `
@@ -287,23 +308,11 @@ async function prune(client: pg.Client): Promise<PruneCounts> {
     `,
   );
 
+  let usersPurged = 0;
   for (const user of expiredUsers.rows) {
-    await client.query("BEGIN");
-    try {
-      await client.query(
-        `UPDATE users SET status = 'deleted', updated_at = now() WHERE id = $1::uuid`,
-        [user.id],
-      );
-      await client.query(
-        `DELETE FROM sessions WHERE sess->>'userId' = $1`,
-        [user.id],
-      );
-      await client.query(`DELETE FROM users WHERE id = $1::uuid`, [user.id]);
-      await client.query("COMMIT");
+    if (await purgeExpiredAccount(client, user.id)) {
+      usersPurged += 1;
       audit({ action: "account.purged", targetUserId: user.id });
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
     }
   }
 
@@ -312,7 +321,7 @@ async function prune(client: pg.Client): Promise<PruneCounts> {
     sessions: sessions.rowCount ?? 0,
     links: links.rowCount ?? 0,
     categories: categories.rowCount ?? 0,
-    users: expiredUsers.rows.length,
+    users: usersPurged,
   };
 }
 

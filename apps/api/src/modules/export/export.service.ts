@@ -1,6 +1,8 @@
 import JSZip from "jszip";
 import type { Category, Link, Plan, Profile } from "@prisma/client";
 import {
+  buildLinksCsv,
+  csvRow,
   EXPORT_SCHEMA_VERSION,
   type AppearanceSettings,
   type SocialLinks,
@@ -38,18 +40,6 @@ const ANALYTICS_NOTE =
 
 function isoToday(): string {
   return new Date().toISOString().slice(0, 10);
-}
-
-/** Spreadsheet programs execute cells that start with these characters. */
-export function csvCell(value: unknown): string {
-  let text = value === null || value === undefined ? "" : String(value);
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  if (/[",\n\r]/.test(text)) text = `"${text.replace(/"/g, '""')}"`;
-  return text;
-}
-
-function csvRow(values: unknown[]): string {
-  return values.map(csvCell).join(",");
 }
 
 async function loadExportData(
@@ -282,34 +272,12 @@ function buildCsvFiles(
   }
 
   if (sections.has("links")) {
-    files["links.csv"] = [
-      csvRow([
-        "position",
-        "title",
-        "url",
-        "description",
-        "category",
-        "icon",
-        "active",
-        "created_at",
-        ...(includeAnalytics ? ["clicks_last_365_days"] : []),
-      ]),
-      ...data.links.map((link, index) =>
-        csvRow([
-          index + 1,
-          link.title,
-          link.url,
-          link.description ?? "",
-          categoryName(data, link.categoryId) ?? "",
-          link.icon,
-          link.isActive,
-          link.createdAt.toISOString(),
-          ...(includeAnalytics
-            ? [data.history?.linkTotals.get(link.id) ?? 0]
-            : []),
-        ]),
-      ),
-    ].join("\n");
+    files["links.csv"] = buildLinksCsv(
+      data.links,
+      data.categoryNameById,
+      includeAnalytics,
+      data.history?.linkTotals,
+    );
   }
 
   if (sections.has("categories")) {

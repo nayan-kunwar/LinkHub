@@ -40,8 +40,12 @@ function groupLinks(
   links: LinkRecord[],
   layout: AppearanceSettings["layout"],
 ): LinkGroup[] {
+  const categoryById = new Map(categories.map((category) => [category.id, category]));
   const visible = links
-    .filter((link) => link.isActive)
+    .filter((link) =>
+      link.isActive &&
+      (!link.categoryId || categoryById.get(link.categoryId)?.isVisible !== false),
+    )
     .sort((left, right) => left.sortOrder - right.sortOrder);
 
   if (layout === "flat") {
@@ -58,7 +62,6 @@ function groupLinks(
       : [];
   }
 
-  const categoryById = new Map(categories.map((category) => [category.id, category]));
   const groups: LinkGroup[] = categories
     .filter((category) => category.isVisible)
     .sort((a, b) => a.sortOrder - b.sortOrder)

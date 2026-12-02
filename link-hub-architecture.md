@@ -1082,7 +1082,7 @@ Order:
   `totalUniqueClicks` and a day's `uniqueClicks` are `null` when any included day predates unique tracking. Sections can be omitted by the UI include toggles; the profile-only variant includes profile, appearance and links.
 - **CSV** (`format=csv`) is a zip containing five files, each with a header row and UTF-8 content:
   - `profile.csv` — `name,username,headline,bio,avatar_url,url,published,website,github,linkedin,x,medium,email`
-  - `links.csv` — `position,title,url,description,category,icon,active,created_at[,clicks_last_365_days]`
+  - `links.csv` — `position,title,url,description,category,icon,active,created_at[,clicks_last_365_days],type,config_json`. The `config_json` cell holds the block settings as JSON.
   - `categories.csv` — `position,name,description,color,icon,visible`
   - `daily_stats.csv` — `date,link_id,link_title,clicks,unique_clicks`
   - `daily_breakdowns.csv` — `date,link_id,dimension,value,clicks`

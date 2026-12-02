@@ -163,8 +163,8 @@ authRouter.delete(
 );
 
 authRouter.post("/logout", async (req, res) => {
-  if (req.user) audit({ action: "auth.logout", actorUserId: req.user.id });
   await destroySession(req);
+  if (req.user) audit({ action: "auth.logout", actorUserId: req.user.id });
   res.clearCookie(env.sessionCookieName, {
     path: "/",
     secure: env.isProd,

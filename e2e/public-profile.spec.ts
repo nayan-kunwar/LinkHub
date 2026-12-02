@@ -82,3 +82,32 @@ test("public API exposes previewImageUrl and omits stored metadata", async ({
     expect(link).not.toHaveProperty("metadata");
   }
 });
+
+for (const { name, referrer, expected } of [
+  {
+    name: "long referrer",
+    referrer: `https://referrer.example/article?source=${"x".repeat(1_500)}`,
+    expected: { referrer: "referrer.example" },
+  },
+  { name: "invalid referrer", referrer: "invalid URL", expected: {} },
+  { name: "missing referrer", referrer: "", expected: {} },
+]) {
+  test(`sends a small click beacon with a ${name}`, async ({ page }) => {
+    const { username, links } = readFixtures();
+    await page.addInitScript((value) => {
+      Object.defineProperty(document, "referrer", { value });
+    }, referrer);
+    await page.route("**/api/v1/analytics/clicks", (route) => route.fulfill({ status: 204 }));
+    await page.goto(`/${username}`);
+
+    const link = page.getByRole("link", { name: /E2E manual image card/ });
+    await link.evaluate((element) => {
+      element.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    });
+    const beacon = page.waitForRequest("**/api/v1/analytics/clicks");
+    await link.click();
+    const click = await beacon;
+    expect(JSON.parse(click.postData() ?? "null")).toEqual({ linkId: links.manual, ...expected });
+    expect(click.postDataBuffer()!.byteLength).toBeLessThan(1_024);
+  });
+}

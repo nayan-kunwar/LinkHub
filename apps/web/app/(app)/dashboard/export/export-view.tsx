@@ -4,7 +4,8 @@ import { useMemo, useState } from "react";
 import { Check, Clipboard, Download, FileJson, FileSpreadsheet, ShieldCheck, User } from "lucide-react";
 import { toast } from "sonner";
 import type { DailyPoint, Profile } from "@linkhub/shared";
-import { APP_NAME, EXPORT_SCHEMA_VERSION, LIMITS } from "@linkhub/shared";
+import { APP_NAME, buildLinksCsv, csvRow, EXPORT_SCHEMA_VERSION, LIMITS } from "@linkhub/shared";
+import { AnalyticsError } from "@/components/analytics-error";
 import { PageHeader } from "@/components/page-header";
 import { DashboardFrame } from "@/components/dashboard-frame";
 import { Button } from "@/components/ui/button";
@@ -82,18 +83,6 @@ function isoToday(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-/** Spreadsheet programs execute cells that start with these characters. */
-function csvCell(value: unknown): string {
-  let text = String(value ?? "");
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  if (/[",\n\r]/.test(text)) text = `"${text.replace(/"/g, '""')}"`;
-  return text;
-}
-
-function csvRow(values: unknown[]): string {
-  return values.map(csvCell).join(",");
-}
-
 function publicProfile(profile: Profile) {
   return {
     username: profile.username,
@@ -128,7 +117,7 @@ function buildJson(
   state: AppState,
   include: Record<IncludeKey, boolean>,
   format: ExportFormat,
-  previewSeries: DailyPoint[],
+  previewSeries: DailyPoint[] | undefined,
 ) {
   const exportedAt = new Date().toISOString();
 
@@ -184,11 +173,11 @@ function buildJson(
             historyDays: LIMITS.analyticsHistoryDays,
             totalClicks: sumSeries(previewSeries),
             totalUniqueClicks: sumUniqueSeries(previewSeries),
-            daily: previewSeries.map((point) => ({
+            daily: previewSeries?.map((point) => ({
               date: point.date,
               clicks: point.count,
               uniqueClicks: point.uniqueCount ?? null,
-            })),
+            })) ?? null,
           },
         }
       : {}),
@@ -198,9 +187,8 @@ function buildJson(
 function buildCsvFiles(
   state: AppState,
   include: Record<IncludeKey, boolean>,
-  previewSeries: DailyPoint[],
+  previewSeries: DailyPoint[] | undefined,
 ): Record<string, string> {
-  const categories = new Map(state.categories.map((category) => [category.id, category]));
   const files: Record<string, string> = {};
 
   if (include.profile) {
@@ -240,32 +228,8 @@ function buildCsvFiles(
   }
 
   if (include.links) {
-    files["links.csv"] = [
-      csvRow([
-        "position",
-        "title",
-        "url",
-        "description",
-        "category",
-        "icon",
-        "active",
-        "created_at",
-        ...(include.analytics ? ["clicks_last_365_days"] : []),
-      ]),
-      ...state.links.map((link, index) =>
-        csvRow([
-          index + 1,
-          link.title,
-          link.url,
-          link.description,
-          link.categoryId ? categories.get(link.categoryId)?.name ?? "" : "",
-          link.icon,
-          link.isActive,
-          link.createdAt,
-          ...(include.analytics ? [""] : []),
-        ]),
-      ),
-    ].join("\n");
+    const categoryNames = new Map(state.categories.map(({ id, name }) => [id, name]));
+    files["links.csv"] = buildLinksCsv(state.links, categoryNames, include.analytics);
   }
 
   if (include.categories) {
@@ -287,7 +251,7 @@ function buildCsvFiles(
   if (include.analytics) {
     files["daily_stats.csv"] = [
       csvRow(["date", "link_id", "link_title", "clicks", "unique_clicks"]),
-      ...previewSeries.map((point) =>
+      ...(previewSeries ?? []).map((point) =>
         csvRow([
           point.date,
           "",
@@ -329,7 +293,6 @@ function downloadBlob(blob: Blob, filename: string) {
 
 export function ExportView() {
   const { state } = useAppData();
-  const { data: overview } = useAnalytics(30);
   const [format, setFormat] = useState<ExportFormat>("json");
   const [include, setInclude] = useState<Record<IncludeKey, boolean>>({
     profile: true,
@@ -340,7 +303,6 @@ export function ExportView() {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const previewSeries = useMemo(() => overview?.series ?? [], [overview]);
   const isProfileOnly = format === "profile";
   const effectiveInclude = useMemo(
     () =>
@@ -349,6 +311,8 @@ export function ExportView() {
         : include,
     [isProfileOnly, include],
   );
+  const analytics = useAnalytics(30, undefined, effectiveInclude.analytics);
+  const previewSeries = analytics.data?.series;
   const nothingSelected = !Object.values(effectiveInclude).some(Boolean);
 
   const preview = useMemo(() => {
@@ -561,6 +525,9 @@ export function ExportView() {
               )}
             </Button>
           </div>
+          {analytics.error ? (
+            <AnalyticsError message="Could not load analytics for the preview." onRetry={analytics.retry} />
+          ) : null}
           <pre
             tabIndex={0}
             aria-label="Export preview"

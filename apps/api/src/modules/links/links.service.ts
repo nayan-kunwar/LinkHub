@@ -101,6 +101,11 @@ export async function updateLink(
   }
 
   const type: LinkType = isLinkType(current.type) ? current.type : "link";
+  if (type === "link" && input.url === "") {
+    const message = "Add a destination URL.";
+    throw fail.validation(message, [{ path: "url", message }]);
+  }
+
   const urlChanged =
     input.url !== undefined &&
     (type === "link" || type === "youtube") &&

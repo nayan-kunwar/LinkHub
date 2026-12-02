@@ -85,14 +85,21 @@ async function dummyTokenWork(): Promise<void> {
   });
 }
 
-async function consumeToken(raw: string, type: TokenType) {
+async function lockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+}
+
+async function consumeToken(tx: Prisma.TransactionClient, raw: string, type: TokenType) {
   const tokenHash = sha256(raw);
-  const token = await prisma.verificationToken.findUnique({ where: { tokenHash } });
+  const token = await tx.verificationToken.findUnique({ where: { tokenHash } });
   if (!token || token.type !== type) throw fail.tokenInvalid();
   if (token.usedAt) throw fail.tokenInvalid();
   if (token.expiresAt.getTime() <= Date.now()) throw fail.tokenExpired();
 
-  const consumed = await prisma.verificationToken.updateMany({
+  // Use the same lock order as token issuance and account updates. The
+  // conditional write also checks for revocation while waiting for the lock.
+  await lockUser(tx, token.userId);
+  const consumed = await tx.verificationToken.updateMany({
     where: {
       id: token.id,
       usedAt: null,
@@ -491,110 +498,128 @@ export async function getMe(userId: string): Promise<MeDto> {
 }
 
 export async function verifyEmail(rawToken: string): Promise<void> {
-  const token = await consumeToken(rawToken, "email_verification");
-  const user = await prisma.user.findUnique({ where: { id: token.userId } });
-  if (!user || user.status === "deleted" || user.deletedAt) throw fail.tokenInvalid();
-  if (user.status === "suspended") throw fail.suspended();
+  const userId = await prisma.$transaction(async (tx) => {
+    const token = await consumeToken(tx, rawToken, "email_verification");
+    const user = await tx.user.findUnique({ where: { id: token.userId } });
+    if (!user || user.status === "deleted" || user.deletedAt) throw fail.tokenInvalid();
+    if (user.status === "suspended") throw fail.suspended();
 
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      status: "active",
-      emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
-    },
+    await tx.user.update({
+      where: { id: user.id },
+      data: {
+        status: "active",
+        emailVerifiedAt: user.emailVerifiedAt ?? new Date(),
+      },
+    });
+    return user.id;
   });
 
-  audit({ action: "account.email_verified", actorUserId: user.id });
+  audit({ action: "account.email_verified", actorUserId: userId });
 }
 
 export async function verifyEmailChange(rawToken: string): Promise<void> {
-  const token = await consumeToken(rawToken, "email_change");
-  const user = await prisma.user.findUnique({ where: { id: token.userId } });
-  if (!user || !user.pendingEmail) throw fail.tokenInvalid();
-  if (user.status === "deleted" || user.deletedAt) throw fail.tokenInvalid();
-  if (user.status === "suspended") throw fail.suspended();
-  if (user.status !== "active") throw fail.tokenInvalid();
+  const { userId, previousEmail, target } = await prisma
+    .$transaction(async (tx) => {
+      const token = await consumeToken(tx, rawToken, "email_change");
+      const user = await tx.user.findUnique({ where: { id: token.userId } });
+      if (!user || !user.pendingEmail || user.deletedAt) throw fail.tokenInvalid();
+      if (user.status === "suspended") throw fail.suspended();
+      if (user.status !== "active") throw fail.tokenInvalid();
 
-  const previousEmail = user.email;
-  const target = user.pendingEmail;
-  const conflict = await prisma.user.findFirst({
-    where: {
-      id: { not: user.id },
-      OR: [{ email: target }, { pendingEmail: target }],
-    },
-    select: { id: true },
-  });
-  if (conflict) throw fail.conflict("That email address is no longer available.");
+      const target = user.pendingEmail;
+      const conflict = await tx.user.findFirst({
+        where: {
+          id: { not: user.id },
+          OR: [{ email: target }, { pendingEmail: target }],
+        },
+        select: { id: true },
+      });
+      if (conflict) throw fail.conflict("That email address is no longer available.");
 
-  try {
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        email: target,
-        pendingEmail: null,
-        emailVerifiedAt: new Date(),
-      },
+      const now = new Date();
+      await tx.user.update({
+        where: { id: user.id },
+        data: { email: target, pendingEmail: null, emailVerifiedAt: now },
+      });
+      await tx.verificationToken.updateMany({
+        where: { userId: user.id, type: "password_reset", usedAt: null },
+        data: { usedAt: now },
+      });
+      return { userId: user.id, previousEmail: user.email, target };
+    })
+    .catch((error: unknown) => {
+      if (isUniqueError(error)) {
+        throw fail.conflict("That email address is no longer available.");
+      }
+      throw error;
     });
-  } catch (error) {
-    if (isUniqueError(error)) {
-      throw fail.conflict("That email address is no longer available.");
-    }
-    throw error;
-  }
 
-  // The old address must stop being a valid way back into the account. Force
-  // a fresh sign-in everywhere and tell the previous mailbox what happened.
-  await revokeAllSessions(user.id);
+  await revokeAllSessions(userId);
   enqueueMail(() => sendEmailChangedNotice(previousEmail, target));
-  audit({ action: "account.email_changed", actorUserId: user.id });
+  audit({ action: "account.email_changed", actorUserId: userId });
 }
 
 export async function resendVerification(userId: string): Promise<void> {
-  const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user || user.status !== "pending_verification") return;
-
-  const rawToken = await prisma.$transaction((tx) =>
-    issueToken(tx, user.id, "email_verification"),
-  );
-  enqueueMail(() => sendVerificationEmail(user.email, rawToken));
+  const verification = await prisma.$transaction(async (tx) => {
+    await lockUser(tx, userId);
+    const user = await tx.user.findUnique({ where: { id: userId } });
+    if (!user || user.status !== "pending_verification") return null;
+    const rawToken = await issueToken(tx, user.id, "email_verification");
+    return { email: user.email, rawToken };
+  });
+  if (verification) {
+    enqueueMail(() => sendVerificationEmail(verification.email, verification.rawToken));
+  }
 }
 
 export async function forgotPassword(emailInput: string) {
   const email = emailInput.trim().toLowerCase();
-  const user = await prisma.user.findUnique({ where: { email } });
-  if (!user || user.status !== "active" || user.deletedAt) {
+  const reset = await prisma.$transaction(async (tx) => {
+    // Match the address under the lock so an email change cannot race token
+    // issuance for the previous address.
+    const [user] = await tx.$queryRaw<Array<{ id: string; email: string }>>`
+      SELECT id, email::text AS email
+      FROM users
+      WHERE email = ${email}::citext AND status = 'active' AND deleted_at IS NULL
+      FOR UPDATE
+    `;
+    if (!user) return null;
+    const rawToken = await issueToken(tx, user.id, "password_reset");
+    return { email: user.email, rawToken };
+  });
+  if (!reset) {
     await dummyTokenWork();
     return GENERIC_RESET_RESPONSE;
   }
 
-  const rawToken = await prisma.$transaction((tx) =>
-    issueToken(tx, user.id, "password_reset"),
-  );
-  enqueueMail(() => sendPasswordResetEmail(user.email, rawToken));
+  enqueueMail(() => sendPasswordResetEmail(reset.email, reset.rawToken));
   return GENERIC_RESET_RESPONSE;
 }
 
 export async function resetPassword(rawToken: string, password: string): Promise<void> {
-  const token = await consumeToken(rawToken, "password_reset");
-  const passwordHash = await hashPassword(password);
-  const user = await prisma.user.findUnique({
-    where: { id: token.userId },
-    select: { status: true },
-  });
-  if (!user) throw fail.tokenInvalid();
+  const userId = await prisma.$transaction(async (tx) => {
+    const token = await consumeToken(tx, rawToken, "password_reset");
+    const user = await tx.user.findUnique({
+      where: { id: token.userId },
+      select: { status: true },
+    });
+    if (!user) throw fail.tokenInvalid();
 
-  await prisma.user.update({
-    where: { id: token.userId },
-    data: {
-      passwordHash,
-      ...(user.status === "pending_verification"
-        ? { status: "active", emailVerifiedAt: new Date() }
-        : {}),
-    },
+    const passwordHash = await hashPassword(password);
+    await tx.user.update({
+      where: { id: token.userId },
+      data: {
+        passwordHash,
+        ...(user.status === "pending_verification"
+          ? { status: "active", emailVerifiedAt: new Date() }
+          : {}),
+      },
+    });
+    return token.userId;
   });
 
-  await revokeAllSessions(token.userId);
-  audit({ action: "account.password_reset", targetUserId: token.userId });
+  await revokeAllSessions(userId);
+  audit({ action: "account.password_reset", targetUserId: userId });
 }
 
 export async function createSessionForUser(
@@ -624,8 +649,8 @@ export async function createSessionForUser(
 }
 
 export async function destroySession(req: Request): Promise<void> {
-  await new Promise<void>((resolve) => {
-    req.session.destroy(() => resolve());
+  await new Promise<void>((resolve, reject) => {
+    req.session.destroy((error) => (error ? reject(error) : resolve()));
   });
 }
 
@@ -771,14 +796,17 @@ export async function scheduleAccountDeletion(
 }
 
 export async function restoreAccount(rawToken: string): Promise<void> {
-  const token = await consumeToken(rawToken, "account_restore");
-  await prisma.user.update({
-    where: { id: token.userId },
-    data: { deletionScheduledFor: null },
+  const userId = await prisma.$transaction(async (tx) => {
+    const token = await consumeToken(tx, rawToken, "account_restore");
+    await tx.user.update({
+      where: { id: token.userId },
+      data: { deletionScheduledFor: null },
+    });
+    return token.userId;
   });
   audit({
     action: "account.restored",
-    targetUserId: token.userId,
+    targetUserId: userId,
     metadata: { via: "email" },
   });
 }

@@ -79,7 +79,7 @@ interface AppDataContextValue {
   }) => Promise<MutationResult>;
   linkGoogle: (credential: string) => Promise<MutationResult>;
   unlinkGoogle: () => Promise<boolean>;
-  logout: () => Promise<void>;
+  logout: () => Promise<boolean>;
   addLink: (values: LinkFormValues) => Promise<boolean>;
   updateLink: (id: string, values: LinkFormValues) => Promise<boolean>;
   refreshLinkMetadata: (
@@ -369,12 +369,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     try {
       await api.auth.logout();
     } catch {
-      // The local state is cleared even if the API is unreachable.
+      return false;
     }
     invalidateAnalyticsCache();
     setState(createEmptyState());
     setStatus("anonymous");
     setHydrated(true);
+    return true;
   }, []);
 
   const addLink = useCallback(
@@ -726,36 +727,15 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   const updateProfile = useCallback(
     async (values: ProfileInput) => {
-      const previous = state;
-      const { isPublished, ...fields } = values;
-
-      setState((current) => ({
-        ...current,
-        profile: { ...current.profile, ...values },
-      }));
-
       try {
-        let updated = await api.profile.update(fields);
+        const updated = await api.profile.update(values);
         setState((current) => applyProfile(current, updated));
-
-        if (isPublished !== previous.profile.isPublished) {
-          try {
-            updated = isPublished
-              ? await api.profile.publish()
-              : await api.profile.unpublish();
-            setState((current) => applyProfile(current, updated));
-          } catch (error) {
-            return failMutation(error, "Profile saved, but publishing failed.", false);
-          }
-        }
-
         return { ok: true };
       } catch (error) {
-        setState(previous);
         return failMutation(error, "Could not save your profile.", false);
       }
     },
-    [failMutation, state],
+    [failMutation],
   );
 
   const setPublished = useCallback(

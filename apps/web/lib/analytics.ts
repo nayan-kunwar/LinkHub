@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import type { AnalyticsOverview, DailyPoint, Link } from "@linkhub/shared";
 import { api, toApiRange } from "./api-client";
 
@@ -24,8 +24,8 @@ export function formatSeriesTick(date: string): string {
   return formatSeriesLabel(date);
 }
 
-export function sumSeries(points: DailyPoint[] | undefined): number {
-  if (!points) return 0;
+export function sumSeries(points: DailyPoint[] | undefined): number | null {
+  if (!points) return null;
   return points.reduce((total, point) => total + point.count, 0);
 }
 
@@ -37,7 +37,7 @@ export function sumSeries(points: DailyPoint[] | undefined): number {
 export function sumUniqueSeries(
   points: DailyPoint[] | undefined,
 ): number | null {
-  if (!points) return 0;
+  if (!points) return null;
   let total = 0;
   for (const point of points) {
     const unique = point.uniqueCount;
@@ -47,9 +47,9 @@ export function sumUniqueSeries(
   return total;
 }
 
-interface AsyncState<T> {
-  data: T | null;
-  loading: boolean;
+interface OverviewResult {
+  key: string;
+  data: AnalyticsOverview | null;
   error: string | null;
 }
 
@@ -62,32 +62,26 @@ export function useAnalytics(
   rangeDays: RangeDays,
   linkId?: string,
   enabled = true,
-): AsyncState<AnalyticsOverview> {
-  const [state, setState] = useState<AsyncState<AnalyticsOverview>>({
-    data: null,
-    loading: enabled,
-    error: null,
-  });
+) {
+  const [attempt, retry] = useReducer((count: number) => count + 1, 0);
+  const [result, setResult] = useState<OverviewResult | null>(null);
+  const key = `${rangeDays}:${linkId ?? ""}:${attempt}`;
 
   useEffect(() => {
-    if (!enabled) {
-      setState({ data: null, loading: false, error: null });
-      return;
-    }
+    if (!enabled) return;
 
-    let cancelled = false;
-    setState({ data: null, loading: true, error: null });
+    const controller = new AbortController();
 
     api.analytics
-      .overview(toApiRange(rangeDays), linkId)
+      .overview(toApiRange(rangeDays), linkId, controller.signal)
       .then((data) => {
-        if (!cancelled) setState({ data, loading: false, error: null });
+        if (!controller.signal.aborted) setResult({ key, data, error: null });
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
-        setState({
+        if (controller.signal.aborted) return;
+        setResult({
+          key,
           data: null,
-          loading: false,
           error:
             error instanceof Error
               ? error.message
@@ -95,12 +89,16 @@ export function useAnalytics(
         });
       });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [rangeDays, linkId, enabled]);
+    return () => controller.abort();
+  }, [key, rangeDays, linkId, enabled]);
 
-  return state;
+  const current = enabled && result?.key === key ? result : null;
+  return {
+    data: current?.data ?? null,
+    loading: enabled && current === null,
+    error: current?.error ?? null,
+    retry,
+  };
 }
 
 interface SeriesCacheEntry {
@@ -111,6 +109,7 @@ interface SeriesCacheEntry {
 
 const SERIES_TTL_MS = 60_000;
 const seriesCache = new Map<string, SeriesCacheEntry>();
+const EMPTY_SERIES: ReadonlyMap<string, DailyPoint[]> = new Map();
 
 /** Drop cached per-link series after a link/category mutation or a new click. */
 export function invalidateAnalyticsCache(): void {
@@ -149,26 +148,20 @@ function loadLinkSeries(linkId: string, rangeDays: RangeDays): Promise<DailyPoin
 export function useLinkSeries(
   links: Link[],
   rangeDays: RangeDays,
-): { seriesById: Map<string, DailyPoint[]>; loading: boolean } {
-  const [seriesById, setSeriesById] = useState<Map<string, DailyPoint[]>>(
-    () => new Map(),
-  );
-  const [loading, setLoading] = useState(links.length > 0);
+) {
+  const [attempt, retry] = useReducer((count: number) => count + 1, 0);
+  const [result, setResult] = useState<{
+    key: string;
+    seriesById: ReadonlyMap<string, DailyPoint[]>;
+  } | null>(null);
   const signature = links.map((link) => link.id).join(",");
+  const key = `${rangeDays}:${signature}:${attempt}`;
 
   useEffect(() => {
+    if (!signature) return;
     let cancelled = false;
-    const ids = signature ? signature.split(",") : [];
-
-    if (ids.length === 0) {
-      setSeriesById(new Map());
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
     Promise.all(
-      ids.map((id) =>
+      signature.split(",").map((id) =>
         loadLinkSeries(id, rangeDays)
           .then((series) => [id, series] as const)
           .catch(() => null),
@@ -179,14 +172,18 @@ export function useLinkSeries(
       for (const entry of entries) {
         if (entry) next.set(entry[0], entry[1]);
       }
-      setSeriesById(next);
-      setLoading(false);
+      setResult({ key, seriesById: next });
     });
 
     return () => {
       cancelled = true;
     };
-  }, [signature, rangeDays]);
+  }, [key, signature, rangeDays]);
 
-  return { seriesById, loading };
+  const current = result?.key === key ? result.seriesById : null;
+  return {
+    seriesById: current ?? EMPTY_SERIES,
+    error: current !== null && current.size < links.length,
+    retry,
+  };
 }

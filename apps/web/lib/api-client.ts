@@ -430,9 +430,10 @@ export const api = {
   },
 
   analytics: {
-    overview: (range: ApiRange, linkId?: string) =>
+    overview: (range: ApiRange, linkId?: string, signal?: AbortSignal) =>
       request<AnalyticsOverview>(
         `/analytics/overview${query({ range, linkId })}`,
+        { signal },
       ),
     timeseries: (range: ApiRange, linkId?: string) =>
       request<TimeseriesResponse>(

@@ -82,10 +82,13 @@ export async function mockRemoteAssets(page: Page): Promise<void> {
   );
 }
 
-export async function login(page: Page): Promise<void> {
+export async function login(
+  page: Page,
+  credentials = { email: ownerEmail(), password: ownerPassword() },
+): Promise<void> {
   await page.goto("/login");
-  await page.locator("#email").fill(ownerEmail());
-  await page.locator("#password").fill(ownerPassword());
+  await page.locator("#email").fill(credentials.email);
+  await page.locator("#password").fill(credentials.password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.waitForURL(/\/dashboard(?:$|[/?#])/);
 }

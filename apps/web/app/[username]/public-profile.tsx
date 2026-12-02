@@ -61,7 +61,16 @@ function ProfileUnavailable({ username }: { username: string }) {
 
 function beaconClick(linkId: string) {
   const body: { linkId: string; referrer?: string } = { linkId };
-  if (document.referrer) body.referrer = document.referrer.slice(0, 2048);
+  if (document.referrer) {
+    try {
+      const { hostname, protocol } = new URL(document.referrer);
+      if (hostname && hostname.length <= 255 && (protocol === "http:" || protocol === "https:")) {
+        body.referrer = hostname;
+      }
+    } catch {
+      // A malformed referrer should not prevent recording the click.
+    }
+  }
 
   void fetch("/api/v1/analytics/clicks", {
     method: "POST",

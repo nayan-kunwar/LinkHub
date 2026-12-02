@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useMemo } from "react";
 import { BarChart3, Heart, Link2, PieChart, Star, Users } from "lucide-react";
 import { LIMITS } from "@linkhub/shared";
+import { AnalyticsError } from "@/components/analytics-error";
 import { CategoryPill } from "@/components/category-pill";
 import { ClicksChart } from "@/components/charts/clicks-chart";
 import { DonutChart } from "@/components/charts/donut-chart";
@@ -70,44 +71,38 @@ export function AnalyticsView() {
   const allAnalytics = useAnalytics(range);
   const scopedAnalytics = useAnalytics(range, linkFilter?.id, Boolean(linkFilter));
   const overview = linkFilter ? scopedAnalytics.data : allAnalytics.data;
-  const allOverview = linkFilter ? allAnalytics.data : overview;
-  const loading = allAnalytics.loading || (linkFilter ? scopedAnalytics.loading : false);
+  const error = allAnalytics.error ?? scopedAnalytics.error;
 
-  const { seriesById } = useLinkSeries(linkFilter ? [linkFilter] : state.links, range);
+  const linkSeries = useLinkSeries(linkFilter ? [linkFilter] : state.links, range);
+  const { seriesById } = linkSeries;
 
   const categoriesById = useMemo(
     () => new Map(state.categories.map((category) => [category.id, category])),
     [state.categories],
   );
 
-  const allTotal = allOverview?.total ?? 0;
-  const uniqueTotal = sumUniqueSeries(overview?.series);
+  const allTotal = allAnalytics.data?.total ?? 0;
   const linkRows = useMemo(() => {
     const rows = (linkFilter ? [linkFilter] : state.links).map((link) => {
-      const series = seriesById.get(link.id) ?? [];
+      const series = seriesById.get(link.id);
       const count = sumSeries(series);
       return {
         link,
         count,
         uniqueCount: sumUniqueSeries(series),
-        series: series.map((point) => point.count),
-        share: allTotal === 0 ? 0 : count / allTotal,
+        series: series?.map((point) => point.count) ?? [],
+        share: count === null ? null : allTotal === 0 ? 0 : count / allTotal,
       };
     });
-    return rows.sort((a, b) => b.count - a.count);
+    return rows.sort((a, b) => (b.count ?? -1) - (a.count ?? -1));
   }, [linkFilter, state.links, seriesById, allTotal]);
 
-  const peakDay = overview?.peakDay ?? null;
-  const peakValue = peakDay?.count ?? 0;
-  const peakLabel = peakDay ? formatSeriesLabel(peakDay.date) : "No clicks yet";
-  const shareOfAll =
-    allTotal === 0 ? 0 : Math.round(((overview?.total ?? 0) / allTotal) * 100);
-  const missingLink = hydrated && Boolean(linkId) && !linkFilter;
+  if (!hydrated || (!error && (!overview || !allAnalytics.data))) {
+    return <AnalyticsFallback />;
+  }
 
-  if (!hydrated || (loading && !overview)) return <AnalyticsFallback />;
-
-  return (
-    <DashboardFrame preview={<DashboardPreview />}>
+  const header = (
+    <>
       <PageHeader
         title="Analytics"
         description="Track your link performance and understand where your audience comes from."
@@ -126,7 +121,7 @@ export function AnalyticsView() {
             <Link href="/dashboard/analytics">Show all links</Link>
           </Button>
         </Card>
-      ) : missingLink ? (
+      ) : linkId ? (
         <Card className="mb-4 flex flex-wrap items-center justify-between gap-3 border-amber-200 bg-amber-50 p-3">
           <p className="text-sm text-amber-900">
             We couldn&apos;t find that link. Showing analytics for all links.
@@ -136,15 +131,41 @@ export function AnalyticsView() {
           </Button>
         </Card>
       ) : null}
+    </>
+  );
+
+  if (error || !overview) {
+    return (
+      <DashboardFrame preview={<DashboardPreview />}>
+        {header}
+        <AnalyticsError
+          onRetry={() => {
+            if (allAnalytics.error) allAnalytics.retry();
+            if (scopedAnalytics.error) scopedAnalytics.retry();
+          }}
+        />
+      </DashboardFrame>
+    );
+  }
+
+  const uniqueTotal = sumUniqueSeries(overview.series);
+  const peakDay = overview.peakDay;
+  const peakValue = peakDay?.count ?? 0;
+  const peakLabel = peakDay ? formatSeriesLabel(peakDay.date) : "No clicks yet";
+  const shareOfAll = allTotal === 0 ? 0 : Math.round((overview.total / allTotal) * 100);
+
+  return (
+    <DashboardFrame preview={<DashboardPreview />}>
+      {header}
 
       <div className="mb-4 grid grid-cols-2 gap-4 xl:grid-cols-5">
         <StatCard
           label="Total recorded clicks"
-          value={formatNumber(overview?.total ?? 0)}
-          sub={<DeltaPill change={overview?.change ?? null} />}
+          value={formatNumber(overview.total)}
+          sub={<DeltaPill change={overview.change} />}
           icon={BarChart3}
           tip={CLICKS_TIP}
-          sparkline={(overview?.series ?? []).map((point) => point.count)}
+          sparkline={overview.series.map((point) => point.count)}
         />
         <StatCard
           label="Unique clicks"
@@ -159,17 +180,17 @@ export function AnalyticsView() {
           sparkline={
             uniqueTotal === null
               ? undefined
-              : (overview?.series ?? []).map(
+              : overview.series.map(
                   (point) => point.uniqueCount ?? 0,
                 )
           }
         />
         <StatCard
           label="Avg clicks / day"
-          value={(overview?.averagePerDay ?? 0).toFixed(1)}
-          sub={<DeltaPill change={overview?.change ?? null} />}
+          value={overview.averagePerDay.toFixed(1)}
+          sub={<DeltaPill change={overview.change} />}
           icon={Star}
-          sparkline={(overview?.series ?? []).map((point) => point.count)}
+          sparkline={overview.series.map((point) => point.count)}
         />
         {linkFilter ? (
           <StatCard
@@ -181,8 +202,8 @@ export function AnalyticsView() {
         ) : (
           <StatCard
             label="Active links"
-            value={`${overview?.activeLinks ?? 0} / ${LIMITS.maxLinks}`}
-            sub={`${overview?.totalLinks ?? 0} total`}
+            value={`${overview.activeLinks} / ${LIMITS.maxLinks}`}
+            sub={`${overview.totalLinks} total`}
             icon={Link2}
           />
         )}
@@ -201,7 +222,7 @@ export function AnalyticsView() {
             <span className="text-xs text-zinc-500">UTC</span>
           </div>
           <ClicksChart
-            data={overview?.series ?? []}
+            data={overview.series}
             rangeDays={range}
             height={224}
             showUnique
@@ -213,13 +234,13 @@ export function AnalyticsView() {
           <p className="mb-2 text-xs text-zinc-600">Referrer domains</p>
           <div className="flex flex-col items-center gap-3">
             <DonutChart
-              data={overview?.referrers ?? []}
-              centerValue={formatNumber(overview?.total ?? 0)}
+              data={overview.referrers}
+              centerValue={formatNumber(overview.total)}
               centerLabel="clicks"
               height={128}
             />
             <ul className="w-full space-y-1.5 text-xs">
-              {(overview?.referrers ?? []).map((slice) => (
+              {overview.referrers.map((slice) => (
                 <li key={slice.key} className="flex items-center gap-2">
                   <span
                     aria-hidden="true"
@@ -243,13 +264,13 @@ export function AnalyticsView() {
           <h2 className="mb-3 font-bold text-zinc-900">Devices</h2>
           <div className="flex flex-col items-center gap-3">
             <DonutChart
-              data={overview?.devices ?? []}
-              centerValue={formatNumber(overview?.total ?? 0)}
+              data={overview.devices}
+              centerValue={formatNumber(overview.total)}
               centerLabel="clicks"
               height={112}
             />
             <ul className="w-full space-y-2 text-xs">
-              {(overview?.devices ?? []).map((slice) => (
+              {overview.devices.map((slice) => (
                 <li key={slice.key} className="flex items-center gap-2">
                   <span
                     aria-hidden="true"
@@ -270,7 +291,7 @@ export function AnalyticsView() {
         <Card className="p-5">
           <h2 className="mb-3 font-bold text-zinc-900">Top countries</h2>
           <ul className="space-y-2.5 text-xs">
-            {(overview?.countries ?? []).map((slice) => (
+            {overview.countries.map((slice) => (
               <li key={slice.key} className="flex items-center gap-2">
                 <span className="w-24 shrink-0 truncate text-zinc-700">{slice.label}</span>
                 <span className="h-2 flex-1 overflow-hidden rounded-full bg-violet-50">
@@ -295,10 +316,10 @@ export function AnalyticsView() {
             <span aria-hidden="true">💡</span> Insights
           </h2>
           <ul className="space-y-2 text-sm text-zinc-800">
-            {(overview?.insights ?? []).length === 0 ? (
+            {overview.insights.length === 0 ? (
               <li className="text-zinc-600">Not enough data yet.</li>
             ) : (
-              (overview?.insights ?? []).map((insight) => (
+              overview.insights.map((insight) => (
                 <li key={insight} className="flex gap-2">
                   <span
                     aria-hidden="true"
@@ -319,6 +340,10 @@ export function AnalyticsView() {
             <Link href="/dashboard/export">Export data</Link>
           </Button>
         </div>
+
+        {linkSeries.error ? (
+          <AnalyticsError message="Could not load clicks for some links." onRetry={linkSeries.retry} />
+        ) : null}
 
         {state.links.length === 0 ? (
           <EmptyState
@@ -386,15 +411,15 @@ export function AnalyticsView() {
                       />
                     </td>
                     <td className="py-2.5 text-right font-semibold">
-                      {formatNumber(row.count)}
+                      {row.count === null ? "—" : formatNumber(row.count)}
                     </td>
                     <td className="py-2.5 text-right text-zinc-600">
-                      {row.uniqueCount === null || row.uniqueCount === undefined
+                      {row.uniqueCount === null
                         ? "—"
                         : formatNumber(row.uniqueCount)}
                     </td>
                     <td className="py-2.5 text-right text-zinc-600">
-                      {Math.round(row.share * 100)}%
+                      {row.share === null ? "—" : `${Math.round(row.share * 100)}%`}
                     </td>
                     <td className="py-2.5 pl-6">
                       <Sparkline values={row.series} width={80} height={24} />
