@@ -1,13 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { ExternalLink, Lock } from "lucide-react";
-import type {
-  AppearanceSettings,
-  Category,
-  Link as LinkRecord,
-  Profile,
-} from "@linkhub/shared";
+import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { ExternalLink, Maximize2, Monitor, Smartphone } from "lucide-react";
 import { SITE_URL } from "@linkhub/shared";
 import { cn } from "@/lib/utils";
 import { PhoneFrame } from "./phone-frame";
@@ -16,6 +11,93 @@ import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 
 const PROFILE_HOST = SITE_URL.replace(/^https?:\/\//, "").replace(/\/$/, "");
+const DESKTOP_WIDTH = 960;
+
+export type AppearancePreviewMode = "mobile" | "desktop";
+
+type PreviewProfile = Pick<
+  ComponentProps<typeof ProfileView>,
+  "appearance" | "profile" | "categories" | "links"
+>;
+
+const MODES = [
+  { value: "mobile", label: "Mobile", icon: Smartphone },
+  { value: "desktop", label: "Desktop", icon: Monitor },
+] as const;
+
+export function AppearancePreviewModes({
+  mode,
+  onChange,
+}: {
+  mode: AppearancePreviewMode;
+  onChange: (mode: AppearancePreviewMode) => void;
+}) {
+  return (
+    <div role="group" aria-label="Preview device" className="grid grid-cols-2 gap-1 rounded-xl bg-violet-50 p-1">
+      {MODES.map(({ value, label, icon: Icon }) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={mode === value}
+          onClick={() => onChange(value)}
+          className="flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-zinc-600 transition hover:text-violet-800 aria-pressed:bg-white aria-pressed:text-violet-800 aria-pressed:shadow-sm"
+        >
+          <Icon aria-hidden="true" className="size-4" />
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function DesktopProfilePreview(props: PreviewProfile) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(1);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    const fit = () => {
+      if (viewport.clientWidth > 0) setScale(Math.min(1, viewport.clientWidth / DESKTOP_WIDTH));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100">
+      <div aria-hidden="true" className="flex items-center gap-1 border-b border-zinc-200 px-3 py-2.5">
+        <span className="size-1.5 rounded-full bg-zinc-300" />
+        <span className="size-1.5 rounded-full bg-zinc-300" />
+        <span className="size-1.5 rounded-full bg-zinc-300" />
+      </div>
+      <div
+        ref={viewportRef}
+        aria-label="Desktop profile preview"
+        role="region"
+        tabIndex={0}
+        className="max-h-[min(55dvh,34rem)] overflow-x-hidden overflow-y-auto bg-white overscroll-contain"
+      >
+        <div style={{ width: DESKTOP_WIDTH, zoom: scale }}>
+          <ProfileView {...props} variant="page" className="min-h-[640px]" showUnpublishedNote />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AppearancePreviewViewport({ mode, ...profile }: PreviewProfile & { mode: AppearancePreviewMode }) {
+  if (mode === "desktop") return <DesktopProfilePreview {...profile} />;
+
+  return (
+    <PhoneFrame className="max-w-full" screenClassName="h-[min(55dvh,560px)] overscroll-contain">
+      <ProfileView {...profile} variant="phone" showUnpublishedNote />
+    </PhoneFrame>
+  );
+}
 
 export function AppearancePreview({
   appearance,
@@ -23,76 +105,65 @@ export function AppearancePreview({
   categories,
   links,
   dirty,
-  className,
-}: {
-  appearance: AppearanceSettings;
-  profile: Profile;
-  categories: Category[];
-  links: LinkRecord[];
+  mode,
+  onModeChange,
+  onExpand,
+}: PreviewProfile & {
   dirty: boolean;
-  className?: string;
+  mode: AppearancePreviewMode;
+  onModeChange: (mode: AppearancePreviewMode) => void;
+  onExpand: () => void;
 }) {
   return (
-    <Card
-      className={cn(
-        "sticky top-20 overflow-hidden rounded-[18px] p-3.5 shadow-[0_18px_45px_-30px_rgba(76,29,149,0.45)]",
-        className,
-      )}
-    >
+    <Card className="sticky top-20 space-y-3 p-4 shadow-[0_18px_45px_-30px_rgba(76,29,149,0.45)]">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="text-[13px] font-bold tracking-tight text-zinc-900">
+          <h2 className="text-base font-bold tracking-tight text-zinc-900">
             Live preview
           </h2>
-          <p className="mt-0.5 flex items-center gap-1 text-[10px] text-zinc-500">
-            <Lock aria-hidden="true" className="size-2.5 shrink-0" />
-            <span className="truncate">{PROFILE_HOST}</span>
+          <p className="mt-0.5 truncate text-xs text-zinc-600">
+            {PROFILE_HOST}/{profile.username}
           </p>
         </div>
-        <span className="inline-flex h-4 shrink-0 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 text-[8px] font-bold uppercase tracking-wide text-emerald-700">
-          <span aria-hidden="true" className="size-1 rounded-full bg-emerald-500" />
-          Live
-        </span>
-      </div>
-
-      <div className="mt-2 flex items-center justify-between gap-2 border-t border-line pt-1.5">
-        <span className="text-[10px] text-zinc-500">Public profile</span>
         <span
           role="status"
-          aria-live="polite"
           className={cn(
-            "inline-flex h-[18px] items-center gap-1 rounded-full border px-1.5 text-[9px] font-semibold",
+            "mt-0.5 shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold",
             dirty
               ? "border-amber-200 bg-amber-50 text-amber-700"
               : "border-emerald-200 bg-emerald-50 text-emerald-700",
           )}
         >
-          <span aria-hidden="true" className="size-1 rounded-full bg-current" />
           {dirty ? "Unsaved preview" : "Saved"}
         </span>
       </div>
 
-      <PhoneFrame className="mt-2.5">
-        <ProfileView
-          profile={profile}
-          categories={categories}
-          links={links}
-          appearance={appearance}
-          variant="phone"
-          showUnpublishedNote
-        />
-      </PhoneFrame>
+      <AppearancePreviewModes mode={mode} onChange={onModeChange} />
+      <AppearancePreviewViewport
+        mode={mode}
+        profile={profile}
+        categories={categories}
+        links={links}
+        appearance={appearance}
+      />
 
-      <Button asChild variant="secondary" className="mt-3 w-full">
-        <Link
-          href={`/${profile.username}`}
-          target="_blank"
-          rel="noopener noreferrer"
+      <div className="flex items-center gap-2">
+        <Button asChild variant="secondary" className="flex-1">
+          <Link href={`/${profile.username}`} target="_blank" rel="noopener noreferrer">
+            <ExternalLink aria-hidden="true" className="size-4" />
+            Open profile
+          </Link>
+        </Button>
+        <Button
+          variant="secondary"
+          size="icon"
+          aria-label="Expand live preview"
+          title="Expand live preview"
+          onClick={onExpand}
         >
-          <ExternalLink aria-hidden="true" className="size-4" />
-          Open profile
-        </Link>
-      </Button>
+          <Maximize2 aria-hidden="true" className="size-4" />
+        </Button>
+      </div>
     </Card>
   );
 }
